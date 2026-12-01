@@ -1,5 +1,8 @@
 name: build
 
+permissions:
+  contents: read
+
 on:
   push:
     branches: [main]
@@ -43,6 +46,9 @@ jobs:
     name: windows exe
     needs: test
     runs-on: windows-latest
+    # the release step needs to write; every other job is read-only
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
