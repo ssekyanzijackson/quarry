@@ -1109,12 +1109,14 @@ def selftest() -> int:
             check(f"instant refuses {bad}", False)
         except ValueError:
             check(f"instant refuses {bad[0]}:{bad[1]}:{bad[2]}", True)
-    # state round-trip
+    # state round-trip, in a temporary folder so the test writes nothing of the user's
+    import tempfile
     global STATE_FILE
-    keep, STATE_FILE = STATE_FILE, Path("/tmp/opencode/_gui_state.json")
-    save_state({"period": "5y", "out": "/tmp"})
-    check("state round-trip", load_state().get("period") == "5y")
-    STATE_FILE.unlink(missing_ok=True)
+    keep = STATE_FILE
+    with tempfile.TemporaryDirectory() as td:
+        STATE_FILE = Path(td) / "state.json"
+        save_state({"period": "5y", "out": str(Path(td))})
+        check("state round-trip", load_state().get("period") == "5y")
     STATE_FILE = keep
     # every preset resolves against the demo catalogue
     app_cat = [{"name": "1HZ75V", "desc": "Volatility 75 (1s) Index", "path": "Synthetic/v",
