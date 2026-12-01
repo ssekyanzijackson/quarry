@@ -1,0 +1,11 @@
+# Keep a Windows checkout honest: text normalises to LF in the repository, .bat needs CRLF on
+# disk because cmd.exe breaks on LF-only labels, and the assets must never be touched.
+* text=auto
+*.py text eol=lf
+*.md text eol=lf
+*.toml text eol=lf
+*.yml text eol=lf
+*.bat text eol=crlf
+*.ico binary
+*.png binary
+*.exe binary
