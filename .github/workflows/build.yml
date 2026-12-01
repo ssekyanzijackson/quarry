@@ -24,10 +24,14 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
-      - name: selftests
+      - name: environment
         run: |
-          python -m quarry --selftest
-          python -m quarry.gui --selftest
+          python -VV
+          python -c "import sys; print('tkinter:', end=' '); import importlib.util as u; print(bool(u.find_spec('tkinter')))"
+      - name: engine selftest
+        run: python -m quarry --selftest
+      - name: window selftest
+        run: python -m quarry.gui --selftest
       - name: end to end (full suite on Windows, window skipped on Linux)
         if: runner.os == 'Windows'
         run: python tests/run_tests.py

@@ -633,7 +633,10 @@ def selftest() -> int:
     check("match dedupe", len(match_groups(cat, ["metals", "XAUUSD"])) == 1)
 
     step = 300
-    good = [{"time": 1000 + i * step, "open": 1.0, "high": 1.2, "low": 0.9, "close": 1.1,
+    # a realistic epoch: Windows cannot represent a pre-1970 timestamp, and the test must not
+    # depend on the platform's epoch support to pass
+    base = 1_600_000_000
+    good = [{"time": base + i * step, "open": 1.0, "high": 1.2, "low": 0.9, "close": 1.1,
              "tick_volume": 5, "spread": 2} for i in range(100)]
     v = validate(good, "M5", always_on=True)
     check("validate good series", v["ok"], f"density {v['density']}")
@@ -649,7 +652,7 @@ def selftest() -> int:
         write_csv(p, good, shift=7200, digits=2)
         rows, first, last = csv_stats(p)
         check("csv rows", rows == 100, str(rows))
-        want_first = datetime.fromtimestamp(1000 - 7200, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        want_first = datetime.fromtimestamp(base - 7200, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
         check("csv shift applied", first == want_first, f"{first}")
         check("csv digits", open(p).readline().count(",") == 6)
         check("csv hash stable", len(sha256(p)) == 64)
