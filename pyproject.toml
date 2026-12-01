@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "quarry-mt5"
+description = "Historical market data from MetaTrader 5: bars, contract specifications and the broker's spread."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "Complete Traders" }]
+keywords = ["metatrader", "mt5", "market data", "csv", "backtesting", "trading"]
+classifiers = [
+  "Development Status :: 5 - Production/Stable",
+  "Environment :: Win32 (MS Windows)",
+  "Intended Audience :: Financial and Insurance Industry",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: Microsoft :: Windows",
+  "Programming Language :: Python :: 3",
+  "Topic :: Office/Business :: Financial :: Investment",
+]
+dynamic = ["version"]
+dependencies = [
+  # The terminal is Windows only; the tool's tests do not need it.
+  "MetaTrader5>=5.0.45; platform_system == 'Windows'",
+]
+
+[project.optional-dependencies]
+dev = ["numpy", "pyinstaller>=6"]
+
+[project.scripts]
+quarry = "quarry.cli:main"
+quarry-gui = "quarry.gui:main"
+
+[project.urls]
+Homepage = "https://github.com/complete-traders/quarry"
+Issues = "https://github.com/complete-traders/quarry/issues"
+Changelog = "https://github.com/complete-traders/quarry/blob/main/CHANGELOG.md"
+
+[tool.setuptools]
+packages = ["quarry"]
+include-package-data = true
+
+[tool.setuptools.dynamic]
+version = { attr = "quarry.__version__" }
+
+[tool.setuptools.package-data]
+quarry = ["assets/*"]
