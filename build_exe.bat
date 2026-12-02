@@ -8,6 +8,17 @@ rem not need Python or pip.
 setlocal
 cd /d "%~dp0"
 
+rem Windows will not let PyInstaller overwrite a running executable, and the error it gives
+rem ("Access is denied" deep inside PyInstaller) says nothing useful about why.
+tasklist /fi "imagename eq Quarry.exe" 2>nul | find /i "Quarry.exe" >nul
+if not errorlevel 1 (
+  echo.
+  echo Quarry.exe is running. Close the window, then run this again.
+  echo.
+  pause
+  exit /b 1
+)
+
 where python >nul 2>nul || (
   echo Python was not found on PATH. Install Python 3.9+ and try again.
   pause
