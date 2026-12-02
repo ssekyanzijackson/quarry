@@ -3,6 +3,31 @@
 All notable changes to Quarry. The format follows [Keep a Changelog](https://keepachangelog.com/),
 and the project uses [semantic versioning](https://semver.org/).
 
+## 1.0.1
+
+### Fixed
+
+- **The exe could not load MetaTrader5.** `numpy._core.multiarray failed to import`: PyInstaller's
+  dependency scan does not read a compiled `.pyd`, so numpy arrived without its compiled core and
+  its OpenBLAS libraries, and the terminal extension died on import. The window still opened, which
+  made it look like a credential problem. numpy is now collected explicitly, data, binaries and
+  submodules, filtered to leave out its test tree.
+- **Building over a running exe failed** with `Access is denied` deep inside PyInstaller.
+  `build_exe.bat` checks first and says `Quarry.exe is running. Close the window, then run this
+  again.`
+
+### Added
+
+- **`--smoke`**, on the exe and the command line: imports numpy, numpy's compiled core and
+  MetaTrader5 and returns a non-zero exit code if any of them is missing. The release build runs it
+  against the frozen binary before publishing, because a broken import cannot be seen by the unit
+  tests.
+
+### Changed
+
+- The binary is smaller: 27.6 MB on Windows, down from the 42 MB that an unfiltered numpy
+  collection produced.
+
 ## 1.0.0
 
 First release as its own product. Quarry began inside Complete Labs as the data transfer for the

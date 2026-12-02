@@ -1,6 +1,6 @@
 """Quarry: historical market data from MetaTrader 5, by Complete Traders."""
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 APP_NAME = "Quarry"
 ORG = "Complete Traders"
 TAGLINE = "Market data from MetaTrader 5"

@@ -64,9 +64,18 @@ jobs:
         shell: pwsh
         run: |
           if (-not (Test-Path dist/Quarry.exe)) { throw "no exe was produced" }
+
+          # the pure parts
           $p = Start-Process -FilePath dist/Quarry.exe -ArgumentList "--selftest" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "the exe selftest failed with $($p.ExitCode)" }
-          "exe selftest passed"
+
+          # and the imports that only exist in a frozen bundle. v1.0.0 shipped an exe whose numpy
+          # core was missing, so it opened and could not load the terminal. This is the gate that
+          # would have caught it.
+          $s = Start-Process -FilePath dist/Quarry.exe -ArgumentList "--smoke" -Wait -PassThru
+          if ($s.ExitCode -ne 0) { throw "the exe smoke check failed with $($s.ExitCode)" }
+
+          "exe selftest and smoke check passed"
       - uses: actions/upload-artifact@v4
         with:
           name: Quarry-windows

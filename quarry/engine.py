@@ -602,6 +602,37 @@ def mode_specs(mt5, out_dir: Path, log=print) -> int:
     return 0
 
 
+def smoke() -> int:
+    """Prove the built binary can import what the terminal needs.
+
+    The exe once shipped with numpy's compiled core missing, so it opened, looked right and then
+    said "MetaTrader5 unavailable (numpy._core.multiarray failed to import)". Nothing in the unit
+    tests could see that: the failure only exists in a frozen bundle. This runs in the frozen
+    binary, so a build that cannot import its own dependencies fails its own check.
+    """
+    ok = True
+    try:
+        import numpy
+        import numpy._core.multiarray  # noqa: F401   the exact module that went missing
+        print(f"numpy            {numpy.__version__}")
+        print(f"numpy core       sum {int(numpy.arange(5).sum())}")
+    except Exception as exc:
+        print(f"numpy FAILED     {type(exc).__name__}: {exc}")
+        ok = False
+    try:
+        import MetaTrader5 as mt5  # noqa: N813
+        print(f"MetaTrader5      {getattr(mt5, '__version__', 'unknown')}")
+        started = bool(mt5.initialize())
+        print(f"initialize       {started}" + ("" if started else " (no terminal, expected on a runner)"))
+        if started:
+            mt5.shutdown()
+    except Exception as exc:
+        print(f"MetaTrader5 FAILED  {type(exc).__name__}: {exc}")
+        ok = False
+    print("SMOKE " + ("PASS" if ok else "FAIL"))
+    return 0 if ok else 1
+
+
 def selftest() -> int:
     """The parts that need no terminal. Run this before trusting the tool on a box."""
     import tempfile

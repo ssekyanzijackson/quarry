@@ -14,7 +14,7 @@ from . import __version__
 from .engine import (GROUPS, PERIODS, PRESET_DAYS, TF, Request, ask, catalog, choose_symbols,
                      clock_check, connect, export, human, match_groups, measure_clock,
                      mode_preview, mode_specs, mode_verify, parse_period_key, parse_picks,
-                     print_symbols, resolve, selftest)
+                     print_symbols, resolve, selftest, smoke)
 def _choose_period_cli() -> tuple[datetime, datetime, str]:
     now = datetime.now(timezone.utc)
     print("\n3) Period")
@@ -97,10 +97,14 @@ def main() -> int:
     ap.add_argument("--dry-run", action="store_true", help="resolve and validate, write nothing")
     ap.add_argument("--quiet", action="store_true", help="no progress lines")
     ap.add_argument("--selftest", action="store_true", help="prove the pure parts, no terminal")
+    ap.add_argument("--smoke", action="store_true",
+                    help="prove the bundle can import numpy and MetaTrader5")
     a = ap.parse_args(expand_verb(sys.argv[1:]))
 
     if a.selftest:
         return selftest()
+    if a.smoke:
+        return smoke()
 
     out_dir = Path(a.out or os.getenv("MT5_EXPORT_DIR", "export"))
     if not out_dir.is_absolute():

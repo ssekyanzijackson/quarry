@@ -1136,9 +1136,13 @@ def main() -> int:
     ap.add_argument("--env", default=None, help="path to the .env holding the credentials")
     ap.add_argument("--demo", action="store_true", help="sample catalogue, no terminal")
     ap.add_argument("--selftest", action="store_true", help="prove the parts that need no window")
+    ap.add_argument("--smoke", action="store_true",
+                    help="prove the frozen bundle can import numpy and MetaTrader5")
     a = ap.parse_args()
     if a.selftest:
         return selftest()
+    if a.smoke:
+        return E.smoke()
     try:
         import tkinter as tk
     except Exception as exc:
