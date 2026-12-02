@@ -22,6 +22,8 @@ import gzip
 import hashlib
 import json
 import os
+
+import numpy as np
 from dataclasses import dataclass
 import platform
 import sys
@@ -368,22 +370,34 @@ def ensure(mt5) -> bool:
         return False
 
 
+BAR_DTYPE = np.dtype([("time", "i8"), ("open", "f8"), ("high", "f8"), ("low", "f8"),
+                      ("close", "f8"), ("tick_volume", "i8"), ("spread", "i8")])
+
+
+def empty_bars() -> "np.ndarray":
+    return np.zeros(0, dtype=BAR_DTYPE)
+
+
 def fetch(mt5, info, tf: str, start: datetime, end: datetime, shift: int,
-          quiet: bool = False) -> tuple[list[dict], list[str]]:
-    """copy_rates_range in month chunks, padded and then filtered to the exact UTC window.
+          quiet: bool = False) -> tuple["np.ndarray", list[str]]:
+    """copy_rates_range in month chunks, padded, filtered, deduplicated and returned as an array.
 
     The pad removes the ambiguity about whether `date_from` is read as UTC or as server time: a
     wrong reading costs a day of extra bars at the edge, never a missing day inside the window.
-    A chunk that comes back None is retried, with a reconnect on the IPC error, and recorded.
+
+    It stays an array rather than becoming a list of dicts, because five years of M1 is 2.6 million
+    bars: as dicts that is about a gigabyte and the export died of MemoryError on the eleventh
+    symbol. The same rows as a structured array are 145 MB.
     """
     tfattr = getattr(mt5, TF[tf])
-    rows: dict[int, dict] = {}
+    parts: list["np.ndarray"] = []
     problems: list[str] = []
     lo = int(start.timestamp()) + shift
     hi = int(end.timestamp()) + shift
     cur = start - timedelta(days=1)
     stop = end + timedelta(days=1)
     total_s = max(1.0, (stop - start).total_seconds())
+    kept = 0
     while cur < stop:
         nxt = min(cur + timedelta(days=31), stop)
         got = None
@@ -396,42 +410,55 @@ def fetch(mt5, info, tf: str, start: datetime, end: datetime, shift: int,
             if err and err[0] == -10004:
                 ensure(mt5)
             time.sleep(1.0 + attempt)
-        if got is not None:
-            for r in got:
-                t = int(r["time"])
-                if t < lo or t > hi:      # strict at the start, matching MT5's own range rule
-                    continue
-                rows[t] = {"time": t, "open": float(r["open"]), "high": float(r["high"]),
-                           "low": float(r["low"]), "close": float(r["close"]),
-                           "tick_volume": int(r["tick_volume"]), "spread": int(r["spread"])}
+        if got is not None and len(got):
+            a = np.asarray(got)
+            keep = (a["time"] >= lo) & (a["time"] <= hi)   # strict at the start, MT5's own rule
+            n = int(keep.sum())
+            if n:
+                sub = np.empty(n, dtype=BAR_DTYPE)
+                for field in BAR_DTYPE.names:
+                    sub[field] = a[field][keep]
+                parts.append(sub)
+                kept += n
         if not quiet:
             pct = 100 * min(1.0, (nxt - start).total_seconds() / total_s)
-            sys.stdout.write(f"\r      {tf:3s} {pct:5.1f}%  {human(len(rows))} bars   ")
+            sys.stdout.write(f"\r      {tf:3s} {pct:5.1f}%  {human(kept)} bars   ")
             sys.stdout.flush()
         cur = nxt
     if not quiet:
         sys.stdout.write("\r" + " " * 48 + "\r")
         sys.stdout.flush()
-    return [rows[k] for k in sorted(rows)], problems
+    if not parts:
+        return empty_bars(), problems
+    arr = parts[0] if len(parts) == 1 else np.concatenate(parts)
+    del parts
+    # Chunks usually join cleanly. Sort and deduplicate only when they do not: np.unique returns a
+    # full copy of the frame, which on five years of M1 is another 145 MB for nothing.
+    if len(arr) > 1 and not bool(np.all(np.diff(arr["time"]) > 0)):
+        _, first = np.unique(arr["time"], return_index=True)
+        arr = arr[first]
+    return arr, problems
 
 
-def validate(rows: list[dict], tf: str, always_on: bool, expected: int | None = None) -> dict:
-    """Refuse a series that cannot be what it claims: the span must match the count.
+def validate(rows: "np.ndarray", tf: str, always_on: bool,
+             expected: int | None = None) -> dict:
+    """Refuse a series that cannot be what it claims, and say whether it covers the window.
 
     MN1 is exempt from the span rule, because a month is 28 to 31 days and the ratio would be
     wrong for a perfectly good series.
     """
-    if not rows:
+    if rows is None or not len(rows):
         return {"ok": False, "why": "no bars returned for this range"}
     step = TF_MIN[tf] * 60
-    ep = [r["time"] for r in rows]
-    gaps = [b - a for a, b in zip(ep, ep[1:])]
-    span_h = (ep[-1] - ep[0]) / 3600.0
-    expect_h = (len(ep) - 1) * step / 3600.0
-    dup = len(ep) - len(set(ep))
-    bad = sum(1 for r in rows
-              if r["high"] < max(r["open"], r["close"]) - 1e-12
-              or r["low"] > min(r["open"], r["close"]) + 1e-12)
+    ep = rows["time"]
+    n = int(len(ep))
+    dup = n - int(len(np.unique(ep)))
+    gaps = np.diff(ep)
+    span_h = float((ep[-1] - ep[0]) / 3600.0)
+    expect_h = (n - 1) * step / 3600.0
+    bad = int(np.count_nonzero(
+        (rows["high"] < np.maximum(rows["open"], rows["close"]) - 1e-12) |
+        (rows["low"] > np.minimum(rows["open"], rows["close"]) + 1e-12)))
     ratio = span_h / expect_h if expect_h else 0.0
     # A hole keeps the span and drops bars, so density rises above 1; truncation lowers it.
     # A 3 percent tolerance still allows a brief venue outage across a multi-year series.
@@ -440,32 +467,45 @@ def validate(rows: list[dict], tf: str, always_on: bool, expected: int | None = 
     out = {"ok": ok, "step_s": step, "span_h": round(span_h, 2),
            "expected_h": round(expect_h, 2), "density": round(ratio, 4),
            "duplicates": dup, "bad_ohlc": bad,
-           "gaps_over_step": sum(1 for g in gaps if g > step),
-           "largest_gap_h": round(max(gaps) / 3600.0, 2) if gaps else 0.0}
+           "gaps_over_step": int(np.count_nonzero(gaps > step)),
+           "largest_gap_h": round(float(gaps.max()) / 3600.0, 2) if len(gaps) else 0.0}
     # Density says the bars are self-consistent. It says nothing about whether the series covers
     # the window that was asked for: MT5 clips history at its "Max bars in chart" setting, default
     # 100,000, so a five-year M1 request silently arrives as 69 days and every internal check still
     # passes. Coverage is the number that would have caught it.
     if expected:
         out["bars_expected"] = int(expected)
-        out["coverage"] = round(len(rows) / expected, 4)
+        out["coverage"] = round(n / expected, 4)
         out["truncated"] = out["coverage"] < 0.98
     return out
 
 
-def write_csv(path: Path, rows: list[dict], shift: int, digits: int,
+def write_csv(path: Path, rows: "np.ndarray", shift: int, digits: int,
               gz: bool = False, append: bool = False) -> None:
+    """Write the array. Times are converted in one vectorised pass, prices to the broker's digits."""
     path.parent.mkdir(parents=True, exist_ok=True)
     raw = gzip.open if gz else open
     mode = "at" if append else "wt"
+    fmt = "{:." + str(max(0, digits)) + "f}"
+    n = len(rows)
     with raw(path, mode, encoding="utf-8", newline="") as fh:
         if not append:
             fh.write("time,open,high,low,close,tick_volume,spread\n")
-        for r in rows:
-            t = datetime.fromtimestamp(r["time"] - shift, tz=timezone.utc)
-            fh.write(f"{t:%Y-%m-%d %H:%M:%S},{fmt_price(r['open'], digits)},"
-                     f"{fmt_price(r['high'], digits)},{fmt_price(r['low'], digits)},"
-                     f"{fmt_price(r['close'], digits)},{r['tick_volume']},{r['spread']}\n")
+        # A block at a time: formatting the timestamps for a whole five-year M1 frame builds an
+        # array of 2.6 million strings and a second one for the replace, which is 400 MB of
+        # transient garbage for a file that is written once.
+        for lo_i in range(0, n, 250_000):
+            hi_i = min(lo_i + 250_000, n)
+            block = rows[lo_i:hi_i]
+            stamps = np.datetime_as_string(
+                (block["time"] - shift).astype("datetime64[s]"), unit="s")
+            for t, o, h, lo, c, v, sp in zip(stamps.tolist(), block["open"].tolist(),
+                                             block["high"].tolist(), block["low"].tolist(),
+                                             block["close"].tolist(),
+                                             block["tick_volume"].tolist(),
+                                             block["spread"].tolist()):
+                fh.write(f"{t.replace('T', ' ')},{fmt.format(o)},{fmt.format(h)},"
+                         f"{fmt.format(lo)},{fmt.format(c)},{int(v)},{int(sp)}\n")
 
 
 def csv_stats(path: Path) -> tuple[int, str | None, str | None]:
@@ -676,16 +716,22 @@ def selftest() -> int:
     # a realistic epoch: Windows cannot represent a pre-1970 timestamp, and the test must not
     # depend on the platform's epoch support to pass
     base = 1_600_000_000
-    good = [{"time": base + i * step, "open": 1.0, "high": 1.2, "low": 0.9, "close": 1.1,
-             "tick_volume": 5, "spread": 2} for i in range(100)]
+    good = np.zeros(100, dtype=BAR_DTYPE)
+    good["time"] = base + np.arange(100) * step
+    good["open"] = 1.0
+    good["high"] = 1.2
+    good["low"] = 0.9
+    good["close"] = 1.1
+    good["tick_volume"] = 5
+    good["spread"] = 2
     v = validate(good, "M5", always_on=True)
     check("validate good series", v["ok"], f"density {v['density']}")
-    holed = good[:50] + [dict(r) for r in good[60:]]        # a 10-bar hole on a 24/7 venue
+    holed = np.concatenate([good[:50], good[60:]])        # a 10-bar hole on a 24/7 venue
     v = validate(holed, "M5", always_on=True)
     check("validate refuses a hole on 24/7", not v["ok"], f"density {v['density']}")
     v = validate(holed, "M5", always_on=False)
     check("validate allows a hole with sessions", v["ok"])
-    check("validate empty", not validate([], "M5", True)["ok"])
+    check("validate empty", not validate(empty_bars(), "M5", True)["ok"])
     v = validate(good, "M5", always_on=True, expected=100)
     check("coverage is 1 when the window is fully served",
           v["coverage"] == 1.0 and v["truncated"] is False, str(v["coverage"]))
@@ -779,16 +825,28 @@ def connect(env_path: str | None = None) -> tuple[object | None, dict]:
     except Exception as exc:
         return None, {"ok": False, "env": envfile,
                       "reason": f"MetaTrader5 unavailable ({exc}). Windows only."}
+    # Attach to the running terminal first, with no credentials. A terminal that is already logged
+    # in does not need them, and an account using OTP or a certificate answers -7
+    # ("Unsupported authorization mode") when they are supplied anyway, which is what happened on
+    # every start on the Deriv box. Credentials are only used when the bare attach fails.
+    path = os.getenv("MT5_TERMINAL_PATH")
+    attached = mt5.initialize(path=path) if path else mt5.initialize()
+    if attached:
+        ai, ti = mt5.account_info(), mt5.terminal_info()
+        return mt5, {"ok": True, "env": envfile, "account": ai, "terminal": ti,
+                     "is_demo": (ai.trade_mode == 0) if ai else None}
+    first_error = mt5.last_error()
     kw = {}
     if os.getenv("MT5_LOGIN"):
         kw = {"login": int(os.environ["MT5_LOGIN"]),
               "password": os.getenv("MT5_PASSWORD", ""),
               "server": os.getenv("MT5_SERVER", "")}
-    if os.getenv("MT5_TERMINAL_PATH"):
-        kw["path"] = os.environ["MT5_TERMINAL_PATH"]
+    if path:
+        kw["path"] = path
     if not mt5.initialize(**kw):
         return None, {"ok": False, "env": envfile,
-                      "reason": f"initialize failed: {mt5.last_error()}"}
+                      "reason": f"initialize failed: {mt5.last_error()} (bare attach said "
+                                f"{first_error})"}
     ai, ti = mt5.account_info(), mt5.terminal_info()
     return mt5, {"ok": True, "env": envfile, "account": ai, "terminal": ti,
                  "is_demo": (ai.trade_mode == 0) if ai else None}
@@ -896,6 +954,8 @@ def export(mt5, req: Request, log=print, progress=None, stop=None) -> dict:
 
     for info in resolved:
         entry = spec_entry(info)
+        trunc: list[tuple] = []
+        rows = None                     # a symbol whose frames are all skipped never fetches
         old = prev_man.get("symbols", {}).get(info.name, {})
         if old:
             entry["files"] = dict(old.get("files", {}))
@@ -941,20 +1001,17 @@ def export(mt5, req: Request, log=print, progress=None, stop=None) -> dict:
                         if base else None)
             rows, problems = fetch(mt5, info, tf, sym_start, end, shift, quiet=True)
             v = validate(rows, tf, entry["always_on"], expected)
+            pct = f"  [{v['coverage'] * 100:.0f}%]" if v.get("truncated") else ""
             log(f"  {info.name:22s} {tf:3s} n={human(len(rows)):>10s} "
                 f"span={v.get('span_h', 0):9.1f}h density={v.get('density', 0):.4f} "
                 f"gaps={v.get('gaps_over_step', 0):5d} maxgap={v.get('largest_gap_h', 0):7.1f}h"
-                f"  {'ok' if v.get('ok') else 'REFUSED'}")
+                f"  {'ok' if v.get('ok') else 'REFUSED'}{pct}")
             if problems:
                 log(f"      {len(problems)} chunk error(s), first: {problems[0][:70]}")
             if v.get("truncated"):
-                pct = 100.0 * v["coverage"]
-                span_d = v["span_h"] / 24.0
-                asked_d = (end - base).days if base else span_d
-                log(f"      SHORT: {len(rows):,} of about {v['bars_expected']:,} bars "
-                    f"({pct:.0f}%): {span_d:,.0f} days of the {asked_d:,} asked for. "
-                    f"In the terminal, Tools > Options > Charts > Max bars in chart, or accept "
-                    f"a shorter history.")
+                trunc.append((tf, v["coverage"], v["span_h"] / 24.0,
+                              (iso(int(rows[0]["time"]) - shift) or "")[:10],
+                              (end - base).days if base else 0))
 
             if not v.get("ok"):
                 refused.append(f"{info.name} {tf}: {v.get('why') or 'density ' + str(v.get('density'))}")
@@ -978,7 +1035,21 @@ def export(mt5, req: Request, log=print, progress=None, stop=None) -> dict:
             done += 1
             if progress:
                 progress(done, total, f"{info.name} {tf}")
+        # One line per symbol, not one per frame. Nine identical warnings bury the signal, and the
+        # two causes are different: an instrument listed late begins everywhere at once, while a
+        # clipped terminal begins at a different place per frame.
+        if trunc:
+            firsts = {t[3] for t in trunc}
+            worst = min(trunc, key=lambda x: x[1])
+            if len(firsts) == 1:
+                log(f"      covers {worst[1] * 100:.0f}% of the window and every frame begins "
+                    f"{firsts.pop()}: the instrument's own history, not a clip")
+            else:
+                log(f"      SHORT: {worst[0]} is {worst[1] * 100:.0f}% of the window and the frames "
+                    f"disagree on where history starts, so something is clipping. In the terminal, "
+                    f"Tools > Options > Charts > Max bars in chart is the first thing to raise.")
         manifest["symbols"][info.name] = entry
+        rows = None                     # free the frame before the next symbol allocates
 
     if req.dry_run:
         return {"ok": True, "dry_run": True, "manifest": manifest, "rows": 0,

@@ -21,7 +21,11 @@ classifiers = [
 ]
 dynamic = ["version"]
 dependencies = [
-  # The terminal is Windows only; the tool's tests do not need it.
+  # The engine holds bars as numpy arrays: five years of M1 is 2.6 million rows, and as Python
+  # objects that is a gigabyte. MetaTrader5 brings numpy on Windows; declare it so the tests and
+  # any non-Windows use of the package have it too.
+  "numpy>=1.21",
+  # The terminal itself is Windows only.
   "MetaTrader5>=5.0.45; platform_system == 'Windows'",
 ]
 

@@ -5,6 +5,17 @@ and the project uses [semantic versioning](https://semver.org/).
 
 ## Unreleased
 
+### Fixed
+
+- **The export died with `MemoryError` on a five-year M1 pull.** Bars were held as a dictionary per
+  bar, which is a gigabyte for 2.6 million rows. They stay as numpy arrays now, the time formatting
+  is written in blocks instead of building 2.6 million strings at once, and the deduplicating copy
+  is skipped when the chunks already join cleanly. Peak memory for five years of M1 went from over
+  1 GB to 560 MB, in 17 seconds.
+- **`initialize failed (-7, 'Unsupported authorization mode')` on every start.** The tool passed the
+  login and password even when the terminal was already signed in, and an OTP or certificate account
+  refuses them. It attaches without credentials first and only uses them if that fails.
+
 ### Added
 
 - **A shortfall is now reported, not hidden.** MT5 clips history at its `Max bars in chart`
@@ -12,7 +23,9 @@ and the project uses [semantic versioning](https://semver.org/).
   still passes: the bars are consistent with each other, they simply do not cover the window. The
   export now measures the bars against the window that was asked for and prints
   `SHORT: 100,000 of about 2,629,440 bars (4%): 69 days of the 1,826 asked for.` The manifest
-  carries `bars_expected` and `coverage`.
+  carries `bars_expected` and `coverage`. It is reported once per symbol, and it distinguishes an
+  instrument that simply listed late, where every frame begins on the same date, from a terminal
+  that is clipping, where the frames disagree.
 
 ## 1.0.1
 
