@@ -3,6 +3,17 @@
 All notable changes to Quarry. The format follows [Keep a Changelog](https://keepachangelog.com/),
 and the project uses [semantic versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- **A shortfall is now reported, not hidden.** MT5 clips history at its `Max bars in chart`
+  setting, 100,000 by default, so a five-year M1 request arrives as 69 days and every internal check
+  still passes: the bars are consistent with each other, they simply do not cover the window. The
+  export now measures the bars against the window that was asked for and prints
+  `SHORT: 100,000 of about 2,629,440 bars (4%): 69 days of the 1,826 asked for.` The manifest
+  carries `bars_expected` and `coverage`.
+
 ## 1.0.1
 
 ### Fixed

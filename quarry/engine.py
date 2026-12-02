@@ -415,7 +415,7 @@ def fetch(mt5, info, tf: str, start: datetime, end: datetime, shift: int,
     return [rows[k] for k in sorted(rows)], problems
 
 
-def validate(rows: list[dict], tf: str, always_on: bool) -> dict:
+def validate(rows: list[dict], tf: str, always_on: bool, expected: int | None = None) -> dict:
     """Refuse a series that cannot be what it claims: the span must match the count.
 
     MN1 is exempt from the span rule, because a month is 28 to 31 days and the ratio would be
@@ -437,11 +437,20 @@ def validate(rows: list[dict], tf: str, always_on: bool) -> dict:
     # A 3 percent tolerance still allows a brief venue outage across a multi-year series.
     span_ok = True if tf == "MN1" else (abs(ratio - 1.0) <= 0.03 or not always_on)
     ok = dup == 0 and bad == 0 and span_ok
-    return {"ok": ok, "step_s": step, "span_h": round(span_h, 2),
-            "expected_h": round(expect_h, 2), "density": round(ratio, 4),
-            "duplicates": dup, "bad_ohlc": bad,
-            "gaps_over_step": sum(1 for g in gaps if g > step),
-            "largest_gap_h": round(max(gaps) / 3600.0, 2) if gaps else 0.0}
+    out = {"ok": ok, "step_s": step, "span_h": round(span_h, 2),
+           "expected_h": round(expect_h, 2), "density": round(ratio, 4),
+           "duplicates": dup, "bad_ohlc": bad,
+           "gaps_over_step": sum(1 for g in gaps if g > step),
+           "largest_gap_h": round(max(gaps) / 3600.0, 2) if gaps else 0.0}
+    # Density says the bars are self-consistent. It says nothing about whether the series covers
+    # the window that was asked for: MT5 clips history at its "Max bars in chart" setting, default
+    # 100,000, so a five-year M1 request silently arrives as 69 days and every internal check still
+    # passes. Coverage is the number that would have caught it.
+    if expected:
+        out["bars_expected"] = int(expected)
+        out["coverage"] = round(len(rows) / expected, 4)
+        out["truncated"] = out["coverage"] < 0.98
+    return out
 
 
 def write_csv(path: Path, rows: list[dict], shift: int, digits: int,
@@ -677,6 +686,12 @@ def selftest() -> int:
     v = validate(holed, "M5", always_on=False)
     check("validate allows a hole with sessions", v["ok"])
     check("validate empty", not validate([], "M5", True)["ok"])
+    v = validate(good, "M5", always_on=True, expected=100)
+    check("coverage is 1 when the window is fully served",
+          v["coverage"] == 1.0 and v["truncated"] is False, str(v["coverage"]))
+    v = validate(good[:50], "M5", always_on=True, expected=100)
+    check("coverage catches a clipped series",
+          v["coverage"] == 0.5 and v["truncated"] is True, str(v["coverage"]))
 
     with tempfile.TemporaryDirectory() as td:
         p = Path(td) / "X_M5.csv"
@@ -918,14 +933,28 @@ def export(mt5, req: Request, log=print, progress=None, stop=None) -> dict:
                     progress(done, total, f"{info.name} {tf}")
                 continue
 
+            # measure against the window that was asked for, not the one `earliest` narrowed it
+            # to: a terminal whose history stops early is exactly what this number is for
+            asked = req.start
+            base = asked if (asked and not req.update) else sym_start
+            expected = (int((end - base).total_seconds() / (TF_MIN[tf] * 60))
+                        if base else None)
             rows, problems = fetch(mt5, info, tf, sym_start, end, shift, quiet=True)
-            v = validate(rows, tf, entry["always_on"])
+            v = validate(rows, tf, entry["always_on"], expected)
             log(f"  {info.name:22s} {tf:3s} n={human(len(rows)):>10s} "
                 f"span={v.get('span_h', 0):9.1f}h density={v.get('density', 0):.4f} "
                 f"gaps={v.get('gaps_over_step', 0):5d} maxgap={v.get('largest_gap_h', 0):7.1f}h"
                 f"  {'ok' if v.get('ok') else 'REFUSED'}")
             if problems:
                 log(f"      {len(problems)} chunk error(s), first: {problems[0][:70]}")
+            if v.get("truncated"):
+                pct = 100.0 * v["coverage"]
+                span_d = v["span_h"] / 24.0
+                asked_d = (end - base).days if base else span_d
+                log(f"      SHORT: {len(rows):,} of about {v['bars_expected']:,} bars "
+                    f"({pct:.0f}%): {span_d:,.0f} days of the {asked_d:,} asked for. "
+                    f"In the terminal, Tools > Options > Charts > Max bars in chart, or accept "
+                    f"a shorter history.")
 
             if not v.get("ok"):
                 refused.append(f"{info.name} {tf}: {v.get('why') or 'density ' + str(v.get('density'))}")
